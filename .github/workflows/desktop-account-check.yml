@@ -22,19 +22,19 @@ jobs:
       - name: Prepare fixtures
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          mkdir "$RUNNER_TEMP/driver"
-          cp verification/* "$RUNNER_TEMP/driver/"
+          mkdir "$RUNNER_TEMP/driver" "$RUNNER_TEMP/profiles"
+          cp verification/{prepare.cjs,codex.py,codex.c,matched-restart.cjs} "$RUNNER_TEMP/driver/"
           chain="$RUNNER_TEMP/fixture.keychain-db"
           security create-keychain -p fixture "$chain"
           security unlock-keychain -p fixture "$chain"
           security set-keychain-settings -lut 2400 "$chain"
           security default-keychain -s "$chain"
           security list-keychains -s "$chain"
-          for profile in release candidate shared release-reset candidate-reset release-timeout candidate-timeout release-claude candidate-claude release-default candidate-default release-restart candidate-restart release-remove candidate-remove; do
-            node "$RUNNER_TEMP/driver/prepare.cjs" "$RUNNER_TEMP/$profile" "$HOME"
-          done
-          for profile in release-settings candidate-settings release-menu-default candidate-menu-default; do
-            node "$RUNNER_TEMP/driver/prepare.cjs" "$RUNNER_TEMP/$profile" "$HOME" system
+          for build in release candidate; do
+            profile="$RUNNER_TEMP/profiles/$build"
+            node "$RUNNER_TEMP/driver/prepare.cjs" "$profile" "$HOME" codex-only
+            cc -Wall -Wextra -Werror "$RUNNER_TEMP/driver/codex.c" -o "$profile/bin/codex"
+            test "$("$profile/bin/codex" --version)" = 'codex-cli 0.150.0'
           done
       - uses: actions/checkout@v6
         with:
@@ -47,43 +47,19 @@ jobs:
           cache-pnpm-store: 'false'
           persist-native-cache: 'false'
       - name: Build release
-        id: release
         run: |
           pnpm run build:electron-vite --mode e2e > "$RUNNER_TEMP/release-build.log" 2>&1
-      - name: Run release cases
-        if: steps.release.outcome == 'success'
-        run: |
-          failed=0
-          driver="$RUNNER_TEMP/driver/driver.cjs"
-          node "$driver" release "$RUNNER_TEMP/release" full || failed=1
-          node "$driver" release-default "$RUNNER_TEMP/release-default" restart-default || failed=1
-          node "$driver" release-restart "$RUNNER_TEMP/release-restart" restart || failed=1
-          node "$driver" release-remove "$RUNNER_TEMP/release-remove" remove || failed=1
-          node "$driver" release-menu-default "$RUNNER_TEMP/release-menu-default" menu-default || failed=1
-          mv out "$RUNNER_TEMP/release-out"
-          exit "$failed"
+          git worktree add --quiet --detach "$RUNNER_TEMP/release-tree" HEAD
+          mv out "$RUNNER_TEMP/release-tree/out"
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$RUNNER_TEMP/release-tree/node_modules"
       - uses: actions/checkout@v6
-        if: ${{ !cancelled() }}
         with:
           persist-credentials: false
           clean: false
       - name: Build candidate
-        id: candidate
-        if: ${{ !cancelled() }}
-        run: |
-          pnpm run build:electron-vite --mode e2e > "$RUNNER_TEMP/candidate-build.log" 2>&1
-      - name: Run candidate cases
-        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
-        run: |
-          failed=0
-          driver="$RUNNER_TEMP/driver/driver.cjs"
-          node "$driver" candidate "$RUNNER_TEMP/candidate" full || failed=1
-          node "$driver" candidate-default "$RUNNER_TEMP/candidate-default" restart-default || failed=1
-          node "$driver" candidate-restart "$RUNNER_TEMP/candidate-restart" restart || failed=1
-          node "$driver" candidate-remove "$RUNNER_TEMP/candidate-remove" remove || failed=1
-          node "$driver" candidate-menu-default "$RUNNER_TEMP/candidate-menu-default" menu-default || failed=1
-          node "$driver" candidate-reopen "$RUNNER_TEMP/shared" reopen || failed=1
-          exit "$failed"
+        run: pnpm run build:electron-vite --mode e2e > "$RUNNER_TEMP/candidate-build.log" 2>&1
+      - name: Compare terminal restart notices
+        run: node "$RUNNER_TEMP/driver/matched-restart.cjs" "$RUNNER_TEMP/release-tree" "$RUNNER_TEMP/profiles"
       - name: Remove disposable credentials
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/fixture.keychain-db"

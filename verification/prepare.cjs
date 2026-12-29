@@ -40,7 +40,7 @@ const codexManagedAccounts = ['a','b'].map(letter => {
   fs.writeFileSync(path.join(managedHomePath,'.orca-managed-home'), id+'\n')
   return {id,email:id+'@example.invalid',managedHomePath,managedHomeRuntime:'host',providerAccountId:'fixture-'+letter,...metadata}
 })
-const claudeManagedAccounts = ['a','b'].map(letter => {
+const claudeManagedAccounts = (selection==='codex-only' ? [] : ['a','b']).map(letter => {
   const id = 'claude-' + letter
   const managedAuthPath = join('data','claude-profiles',id,'home')
   mkdir(managedAuthPath)
@@ -48,4 +48,4 @@ const claudeManagedAccounts = ['a','b'].map(letter => {
   write(path.join(managedAuthPath,'.claude.json'), {oauthAccount:{emailAddress:id+'@example.invalid',accountUuid:id,organizationUuid:'fixture-organization'}})
   return {id,email:id+'@example.invalid',managedAuthPath,managedAuthRuntime:'host',authMethod:'subscription-oauth',...metadata}
 })
-write(join('data','orca-data.json'), {settings:{codexManagedAccounts,claudeManagedAccounts,activeCodexManagedAccountId:selection==='system'?null:'codex-a',activeClaudeManagedAccountId:selection==='system'?null:'claude-a',experimentalSharedCodexServers:false,experimentalSharedCodexServersUserSet:true}})
+write(join('data','orca-data.json'), {settings:{codexManagedAccounts,claudeManagedAccounts,activeCodexManagedAccountId:selection==='system'?null:'codex-a',activeClaudeManagedAccountId:selection==='system'||selection==='codex-only'?null:'claude-a',experimentalSharedCodexServers:false,experimentalSharedCodexServersUserSet:true}})

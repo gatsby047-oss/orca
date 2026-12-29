@@ -12,7 +12,7 @@ let incomplete = false
 const delay = (ms) => new Promise(resolve=>setTimeout(resolve,ms))
 async function check(name, work) {
   try { report(name, await work()) }
-  catch (error) { incomplete = true; report(name, {blocked:hosted ? error.name : error.message.split('\n')[0]}) }
+  catch (error) { incomplete = true; report(name, {blocked:hosted ? error.name : error.message.split('\n')[0],stage:stages.get(name) ?? null}) }
 }
 async function shot(name) {
   if (!shots) return
@@ -42,6 +42,8 @@ async function list() {
     return results
   })
 }
+const stages = new Map()
+const stage = (name, detail) => stages.set(name, detail)
 async function openMenu(provider) {
   for (let i=0; i<2; i++) if (await page.getByRole('menu').count()) await page.keyboard.press('Escape')
   let trigger = page.getByRole('button',{name:new RegExp('Open '+provider+' details and account switcher','i')})
@@ -100,7 +102,7 @@ async function installLinuxClaudeFixture(port) {
 async function main() {
   if (hosted) {
     assert(process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted')
-    electron = await _electron.launch({args:[process.cwd(),'--password-store=basic'],env:{
+    electron = await _electron.launch({args:[process.cwd(),'--password-store=basic','--disable-renderer-backgrounding','--disable-background-timer-throttling'],env:{
       HOME:process.env.HOME,USER:process.env.USER,LOGNAME:process.env.LOGNAME,SHELL:'/bin/bash',
       PATH:[join('bin'),path.dirname(process.execPath),'/usr/bin','/bin','/usr/sbin','/sbin'].join(':'),
       ...(process.env.SECURITYSESSIONID ? {SECURITYSESSIONID:process.env.SECURITYSESSIONID} : {}),
@@ -205,7 +207,7 @@ async function main() {
       await Promise.allSettled([state.refreshCodexRateLimitsForTarget(target),state.refreshClaudeRateLimitsForTarget(target)])
     })
   }
-  if (mode === 'full' || mode === 'menus') for (const provider of ['Codex','Claude']) {
+  if (mode === 'full' || mode === 'menus' || mode === 'menu-default') for (const provider of ['Codex','Claude']) {
     await check(provider+' menu',async()=>{
       const menu = await openMenu(provider)
       await menu.getByText(provider.toLowerCase()+'-b@example.invalid',{exact:false}).first().waitFor()
@@ -215,14 +217,15 @@ async function main() {
         checked:node.getAttribute('aria-current')==='true'
       })))
       if (!hosted) report(provider+' rendered account rows',rows)
-      assert(rows.some(row=>row.label.includes(provider.toLowerCase()+'-a@example.invalid') && row.checked))
+      assert(rows.some(row=>row.label.includes(provider.toLowerCase()+'-a@example.invalid') && row.checked===(mode!=='menu-default')))
       assert(rows.some(row=>row.label.includes(provider.toLowerCase()+'-b@example.invalid') && !row.checked))
-      assert(rows.some(row=>row.label.includes('System default')))
+      assert(rows.some(row=>row.label.includes('System default') && row.checked===(mode==='menu-default')))
       await page.keyboard.press('Escape')
       return rows.map(r=>({label:r.label.match(/(?:codex|claude)-[ab]@example\.invalid|System default|Manage accounts|Usage unavailable|Signed out|Accounts|Used|Left/i)?.[0] ?? 'other',checked:r.checked}))
     })
   }
   if (mode === 'restart' || mode === 'restart-default') await check('Restart Codex terminal',async()=>{
+    stage('Restart Codex terminal','launch app terminal')
     const worktree = await page.evaluate(async folder=>{
       const call = (method, params) => window.api.runtime.call({method,params})
       await call('repo.add',{path:folder,kind:'folder',displayName:'Fixture Folder'})
@@ -242,9 +245,12 @@ async function main() {
       }
       throw Error('Stand-in did not start with the selected account home')
     }
+    stage('Restart Codex terminal','verify the stand-in starts on A')
     await waitForHome(0,['/codex-a/home'])
+    await delay(850)
     const notice = page.getByRole('button',{name:'Restart',exact:true})
     for (const name of mode==='restart-default' ? ['System default'] : ['codex-b@example.invalid','System default']) {
+      stage('Restart Codex terminal',name.startsWith('codex')?'pick B in menu':'pick System default in menu')
       try { await selectMenu('Codex',name) } catch (error) { throw Error('Could not select '+name+' in the Codex menu ('+error.message.split('\n')[0]+')') }
       for (let attempt=0; attempt<30; attempt++) {
         if ((await list()).codex.active === (name.startsWith('codex')?'codex-b':null)) break
@@ -252,8 +258,10 @@ async function main() {
       }
       assert.equal((await list()).codex.active,name.startsWith('codex')?'codex-b':null,'Menu did not select the target')
       for (let i=0; i<2; i++) if (await page.getByRole('menu').count()) await page.keyboard.press('Escape')
-      await notice.waitFor().catch(()=>{throw Error('Restart notice did not render after selecting '+name)})
+      stage('Restart Codex terminal','wait for the notice after changing the account')
+      await notice.waitFor({timeout:12000}).catch(()=>{throw Error('Restart notice did not render after selecting '+name)})
       await shot(name.startsWith('codex')?'restart-b':'restart-system')
+      stage('Restart Codex terminal','click Restart and verify the stand-in home')
       const offset = launchHomes().length
       await notice.click()
       await waitForHome(offset,name.startsWith('codex')?['/codex-b/home']:['/codex','/.codex','/codex-runtime-home/home'])
@@ -263,7 +271,7 @@ async function main() {
     }
     return mode==='restart-default' ? 'Restart notice and new System default launch observed' : 'Restart notices and new launches observed'
   })
-  if (mode === 'restart' || mode === 'restart-default') return
+  if (mode === 'restart' || mode === 'restart-default' || mode==='menu-default') return
   async function openSettings() {
     for (let i=0; i<2; i++) if (await page.getByRole('menu').count()) await page.keyboard.press('Escape')
     await page.keyboard.press('Escape')
@@ -361,14 +369,31 @@ async function main() {
     for (const p of ['codex','claude']) {
       const section=await providerSettings(p)
       const row=section.locator('[data-saved-account="'+p+'-a"]')
-      await row.getByRole('button',{name:/More actions for/i}).click().catch(()=>{throw Error(p+' row actions inaccessible')})
-      await page.getByRole('menuitem',{name:/^Remove/}).click().catch(()=>{throw Error(p+' remove menu action inaccessible')})
-      await page.getByRole('button',{name:'Remove account',exact:true}).click().catch(()=>{throw Error(p+' remove confirmation inaccessible')})
+      stage('Remove','open '+p+' row actions')
+      await row.getByRole('button',{name:/More actions for/i}).press('Enter').catch(()=>{throw Error(p+' row actions inaccessible')})
+      stage('Remove','choose '+p+' remove action')
+      await page.getByRole('menuitem',{name:/^Remove/}).press('Enter').catch(()=>{throw Error(p+' remove menu action inaccessible')})
+      stage('Remove','confirm '+p+' removal')
+      await page.getByRole('button',{name:'Remove account',exact:true}).press('Enter').catch(()=>{throw Error(p+' remove confirmation inaccessible')})
       await row.waitFor({state:'detached'})
     }
     const observed=await list()
     assert.deepEqual(observed.codex.accounts,['codex-b@example.invalid'])
     assert.deepEqual(observed.claude.accounts,['claude-b@example.invalid'])
+    return observed
+  })
+  if (mode==='remove' && incomplete) await check('Remove through desktop IPC',async()=>{
+    await page.evaluate(async()=>{
+      for (const p of ['codex','claude']) {
+        const api=window.api[p+'Accounts']
+        if ((await api.list()).accounts.some(a=>a.id===p+'-a')) await api.remove({accountId:p+'-a'})
+      }
+    })
+    const observed=await list()
+    assert.deepEqual(observed.codex.accounts,['codex-b@example.invalid'])
+    assert.deepEqual(observed.claude.accounts,['claude-b@example.invalid'])
+    assert.equal(observed.codex.active,'codex-b')
+    assert.equal(observed.claude.active,'claude-b')
     return observed
   })
 }
